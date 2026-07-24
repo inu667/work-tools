@@ -1,0 +1,11 @@
+# Ignore build artifacts
+build/
+dist/
+**/__pycache__/
+*.pyc
+*.spec
+.venv/
+venv/
+*.AppImage
+!packaging/**
+.DS_Store

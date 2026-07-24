@@ -1,0 +1,128 @@
+# Release workflow for work-tools (Linux AppImages)
+#
+# Triggers:
+#   - Tag app/<id>/vX.Y.Z  → build that one app and attach to a release
+#   - Tag launcher/vX.Y.Z  → build launcher
+#   - Tag bundle/vX.Y.Z    → build all apps + bundle zip
+#
+# Example:
+#   git tag app/call_widget/v3.0.1 && git push origin app/call_widget/v3.0.1
+
+name: Build and Release (Linux)
+
+on:
+  push:
+    tags:
+      - "app/*/v*"
+      - "launcher/v*"
+      - "bundle/v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk python3-dev libffi-dev zip
+
+      - name: Install Python deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install "pyinstaller>=6.0.0" keyring paramiko requests beautifulsoup4 lxml pyperclip
+
+      - name: Parse tag
+        id: meta
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if [[ "$TAG" == bundle/* ]]; then
+            echo "target=all" >> "$GITHUB_OUTPUT"
+            echo "release_name=Bundle ${TAG#bundle/}" >> "$GITHUB_OUTPUT"
+          elif [[ "$TAG" == launcher/* ]]; then
+            echo "target=launcher" >> "$GITHUB_OUTPUT"
+            echo "release_name=Launcher ${TAG#launcher/}" >> "$GITHUB_OUTPUT"
+          elif [[ "$TAG" == app/*/v* ]]; then
+            APP="${TAG#app/}"
+            APP="${APP%/v*}"
+            # tag form app/call_widget/v3.0.1 → APP=call_widget after stripping
+            APP=$(echo "$TAG" | sed -E 's|^app/([^/]+)/v.*|\1|')
+            echo "target=$APP" >> "$GITHUB_OUTPUT"
+            echo "release_name=App $APP ${TAG##*/}" >> "$GITHUB_OUTPUT"
+          else
+            echo "Unknown tag pattern: $TAG"
+            exit 1
+          fi
+
+      - name: Sync manifest version from tag (single app)
+        if: startsWith(github.ref_name, 'app/')
+        env:
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: |
+          python3 << 'PY'
+          import json, os, re
+          tag = os.environ["GITHUB_REF_NAME"]
+          m = re.match(r"app/([^/]+)/v(.+)", tag)
+          app_id, ver = m.group(1), m.group(2)
+          path = "manifest.json"
+          data = json.load(open(path))
+          data["apps"][app_id]["version"] = ver
+          json.dump(data, open(path, "w"), indent=2)
+          open(path, "a").write("\n")
+          print(f"Set {app_id} -> {ver}")
+          PY
+
+      - name: Sync launcher version from tag
+        if: startsWith(github.ref_name, 'launcher/')
+        env:
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: |
+          python3 << 'PY'
+          import json, os
+          tag = os.environ["GITHUB_REF_NAME"]
+          ver = tag.split("/")[-1].lstrip("v")
+          path = "manifest.json"
+          data = json.load(open(path))
+          data["launcher"] = ver
+          json.dump(data, open(path, "w"), indent=2)
+          open(path, "a").write("\n")
+          print(f"Set launcher -> {ver}")
+          PY
+
+      - name: Build
+        run: |
+          chmod +x packaging/build_linux.sh
+          ./packaging/build_linux.sh "${{ steps.meta.outputs.target }}"
+
+      - name: Collect assets
+        id: assets
+        run: |
+          mkdir -p release_assets
+          cp -f manifest.json release_assets/
+          # Copy built AppImages
+          find dist/apps -type f -name '*.AppImage' -exec cp -t release_assets {} +
+          if [[ -f dist/work-tools-linux-x86_64.zip ]]; then
+            cp -f dist/work-tools-linux-x86_64.zip release_assets/
+          fi
+          ls -la release_assets
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ${{ steps.meta.outputs.release_name }}
+          files: release_assets/*
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,0 +1,4 @@
+paramiko>=2.7.0
+pyperclip>=1.8.0
+keyring>=23.0.0
+

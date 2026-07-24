@@ -1,0 +1,37 @@
+{
+  "github_owner": "inu667",
+  "github_repo": "work-tools",
+  "launcher": "1.0.0",
+  "apps": {
+    "call_widget": {
+      "name": "Call Widget",
+      "version": "3.0.0",
+      "asset": "CallWidget-x86_64.AppImage",
+      "entry": "main.py"
+    },
+    "make_pretty": {
+      "name": "Make Pretty",
+      "version": "1.0.0",
+      "asset": "MakePretty-x86_64.AppImage",
+      "entry": "unified_formatter_gui.py"
+    },
+    "mfdeliveries": {
+      "name": "MF Deliveries",
+      "version": "1.0.0",
+      "asset": "MFDeliveries-x86_64.AppImage",
+      "entry": "mfdeliveries_gui.py"
+    },
+    "white_blacklist": {
+      "name": "White / Blacklist",
+      "version": "1.0.0",
+      "asset": "WhiteBlacklist-x86_64.AppImage",
+      "entry": "white_blacklist_gui.py"
+    },
+    "richards_scripts": {
+      "name": "Richard's Scripts",
+      "version": "0.5.0",
+      "asset": "RichardsScripts-x86_64.AppImage",
+      "entry": "richards_scripts_gui.py"
+    }
+  }
+}
