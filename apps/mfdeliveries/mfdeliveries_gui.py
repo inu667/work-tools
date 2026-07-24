@@ -50,7 +50,8 @@ class MFDeliveriesGUI:
         
         self.create_widgets()
         self._prefill_shared_ssh()
-        
+        self.root.after(100, self._try_auto_connect)
+
     def _prefill_shared_ssh(self):
         """Fill host/user/password from shared credentials when available."""
         if not SHARED_AVAILABLE:
@@ -65,6 +66,18 @@ class MFDeliveriesGUI:
         self.ssh_user_entry.insert(0, username)
         self.password_entry.delete(0, tk.END)
         self.password_entry.insert(0, password)
+
+    def _try_auto_connect(self):
+        """Connect on open when credentials look complete; failures stay silent."""
+        host = self.host_entry.get().strip()
+        username = self.ssh_user_entry.get().strip()
+        password = self.password_entry.get()
+        keyfile = self.keyfile_entry.get().strip()
+        if not host or not username:
+            return
+        if not password and not keyfile:
+            return
+        self.connect_ssh(silent=True)
 
     def create_widgets(self):
         # Main container with padding
@@ -183,61 +196,87 @@ class MFDeliveriesGUI:
         
     def toggle_connection(self):
         if not self.ssh_connected:
-            self.connect_ssh()
+            self.connect_ssh(silent=False)
         else:
             self.disconnect_ssh()
-    
-    def connect_ssh(self):
+
+    def connect_ssh(self, silent: bool = False):
         host = self.host_entry.get().strip()
         username = self.ssh_user_entry.get().strip()
         password = self.password_entry.get()
         keyfile = self.keyfile_entry.get().strip()
-        
+
         if not host:
-            messagebox.showerror("Error", "Please enter a hostname")
+            if not silent:
+                messagebox.showerror("Error", "Please enter a hostname")
             return
-        
+
         if not username:
-            messagebox.showerror("Error", "Please enter SSH username")
+            if not silent:
+                messagebox.showerror("Error", "Please enter SSH username")
             return
-        
-        try:
-            self.status_label.config(text="Connecting...")
-            self.connect_btn.config(state=tk.DISABLED)
-            
-            self.ssh_client = paramiko.SSHClient()
-            self.ssh_client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-            
-            # Try key file first, then password
-            if keyfile:
-                try:
-                    self.ssh_client.connect(hostname=host, username=username, key_filename=keyfile, timeout=10)
-                except Exception as e:
-                    if password:
-                        self.ssh_client.connect(hostname=host, username=username, password=password, timeout=10)
-                    else:
-                        raise
-            elif password:
-                self.ssh_client.connect(hostname=host, username=username, password=password, timeout=10)
-            else:
-                raise ValueError("Please provide either password or key file")
-            
-            self.ssh_connected = True
-            self.connection_status.config(text=f"Connected to {host}", foreground="green")
-            self.connect_btn.config(text="Disconnect", state=tk.NORMAL)
-            self.search_btn.config(state=tk.NORMAL)
-            self.status_label.config(text="Connected successfully")
-            if SHARED_AVAILABLE and password:
-                shared_credentials.save_shared_ssh_credentials(host, username, password)
-            
-        except Exception as e:
-            messagebox.showerror("Connection Error", f"Failed to connect: {str(e)}")
+
+        if not password and not keyfile:
+            if not silent:
+                messagebox.showerror("Error", "Please provide either password or key file")
+            return
+
+        self.status_label.config(text="Connecting...")
+        self.connect_btn.config(state=tk.DISABLED)
+
+        def work():
+            client = None
+            try:
+                client = paramiko.SSHClient()
+                client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+                if keyfile:
+                    try:
+                        client.connect(
+                            hostname=host, username=username, key_filename=keyfile, timeout=10
+                        )
+                    except Exception:
+                        if not password:
+                            raise
+                        client.connect(
+                            hostname=host, username=username, password=password, timeout=10
+                        )
+                else:
+                    client.connect(
+                        hostname=host, username=username, password=password, timeout=10
+                    )
+                self.root.after(0, lambda: self._on_connect_ok(client, host, username, password, silent))
+            except Exception as exc:
+                if client:
+                    try:
+                        client.close()
+                    except Exception:
+                        pass
+                self.root.after(0, lambda: self._on_connect_fail(exc, silent))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_connect_ok(self, client, host, username, password, silent: bool):
+        self.ssh_client = client
+        self.ssh_connected = True
+        self.connection_status.config(text=f"Connected to {host}", foreground="green")
+        self.connect_btn.config(text="Disconnect", state=tk.NORMAL)
+        self.search_btn.config(state=tk.NORMAL)
+        self.status_label.config(text="Connected successfully")
+        if SHARED_AVAILABLE and password:
+            shared_credentials.save_shared_ssh_credentials(host, username, password)
+
+    def _on_connect_fail(self, exc, silent: bool):
+        self.ssh_client = None
+        self.ssh_connected = False
+        self.connection_status.config(text="Not Connected", foreground="red")
+        self.connect_btn.config(text="Connect", state=tk.NORMAL)
+        self.search_btn.config(state=tk.DISABLED)
+        if silent:
+            self.status_label.config(text="Ready")
+        else:
             self.connection_status.config(text="Connection Failed", foreground="red")
-            self.connect_btn.config(state=tk.NORMAL)
             self.status_label.config(text="Connection failed")
-            if self.ssh_client:
-                self.ssh_client.close()
-                self.ssh_client = None
+            messagebox.showerror("Connection Error", f"Failed to connect: {str(exc)}")
     
     def disconnect_ssh(self):
         if self.ssh_client:

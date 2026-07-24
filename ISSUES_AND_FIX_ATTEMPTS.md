@@ -2,6 +2,15 @@
 
 Consult this file before attempting fixes to avoid repeating failed approaches.
 
+## 2026-07-24 — MF Deliveries silent auto-connect
+
+### Issue
+- Want auto SSH connect on open when shared creds prefill fields; no error dialog if connect fails or fields empty.
+
+### Methods Tried
+1. **Prefill then `root.after` → `connect_ssh(silent=True)` in a background thread**  
+   - Result: success updates UI to Connected; failure leaves Ready / Not Connected with no messagebox. Manual Connect still shows errors.
+
 ## 2026-07-24 — Monorepo + GitHub auto-update (Linux first)
 
 ### Issue

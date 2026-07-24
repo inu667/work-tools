@@ -17,7 +17,7 @@
     },
     "mfdeliveries": {
       "name": "MF Deliveries",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "asset": "MFDeliveries-x86_64.AppImage",
       "entry": "mfdeliveries_gui.py"
     },
