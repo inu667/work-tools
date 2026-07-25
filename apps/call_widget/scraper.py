@@ -250,6 +250,13 @@ class AsteriskScraper:
             logger.error(f"Request error: {e}")
             return [], str(e)
 
+    def close(self) -> None:
+        """Close HTTP session."""
+        try:
+            self.session.close()
+        except Exception:
+            pass
+
     def _parse_staff_and_phones(self, html: str) -> List[Tuple[str, str, str]]:
         """
         Parse the page to extract staff names, extensions, and phone numbers (CID) on active calls.
@@ -258,6 +265,13 @@ class AsteriskScraper:
             List of (staff_name, extension, phone_number) tuples.
         """
         soup = BeautifulSoup(html, "lxml")
+        try:
+            return self._parse_staff_and_phones_from_soup(soup)
+        finally:
+            soup.decompose()
+
+    def _parse_staff_and_phones_from_soup(self, soup: BeautifulSoup) -> List[Tuple[str, str, str]]:
+        """Parse BeautifulSoup tree into staff/call tuples."""
         # Try to find table rows that look like active calls; grab name and CID columns
         results: List[Tuple[str, str, str]] = []
         

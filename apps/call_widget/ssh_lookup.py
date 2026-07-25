@@ -102,6 +102,7 @@ class SSHLookup:
         
         timeout_value = timeout or SSH_LOOKUP_TIMEOUT
         
+        stdin = stdout = stderr = None
         try:
             with self._lock:
                 stdin, stdout, stderr = self._client.exec_command(command, timeout=timeout_value)
@@ -113,6 +114,13 @@ class SSHLookup:
             logger.warning(f"Error executing command '{command}': {e}")
             # Don't close connection on timeout - might recover
             return None, None
+        finally:
+            for stream in (stdin, stdout, stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
     
     def lookup_customer(self, phone_number: str) -> Tuple[Optional[Tuple[str, str, str, Optional[str]]], bool]:
         """
@@ -288,30 +296,37 @@ class SSHLookup:
         
         return None
     
-    def update_active_calls(self, current_phones: Set[str]) -> None:
+    def update_active_calls(self, live_phones: Set[str]) -> None:
         """
-        Update cache based on currently active calls.
-        
-        Clear cache entries for phones that are no longer active.
-        
+        Prune lookup cache to phones still in play (active and/or incoming).
+
         Args:
-            current_phones: Set of currently active phone numbers
+            live_phones: Phone numbers that should keep a cache entry
         """
-        # Find phones that were active but are no longer
-        ended_calls = self._last_active_phones - current_phones
-        
-        # Clear cache for ended calls
-        for phone in ended_calls:
+        orphans = set(self._cache.keys()) - live_phones
+        for phone in orphans:
             self._cache.pop(phone, None)
-        
-        # Update tracking
-        self._last_active_phones = current_phones.copy()
+
+        # Hard cap as a safety net against long-run growth
+        max_entries = 200
+        if len(self._cache) > max_entries:
+            excess = list(self._cache.keys())[:-max_entries]
+            for phone in excess:
+                self._cache.pop(phone, None)
+
+        self._last_active_phones = live_phones.copy()
     
     def clear_cache_for_number(self, phone_number: str) -> None:
         """Clear cache entry for a specific phone number."""
         self._cache.pop(phone_number, None)
+
+    def cache_size(self) -> int:
+        """Return number of entries in the lookup cache."""
+        return len(self._cache)
     
     def close(self) -> None:
         """Close SSH connection and cleanup."""
         with self._lock:
             self._close_connection()
+            self._cache.clear()
+            self._last_active_phones.clear()

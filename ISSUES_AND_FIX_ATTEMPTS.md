@@ -2,6 +2,20 @@
 
 Consult this file before attempting fixes to avoid repeating failed approaches.
 
+## 2026-07-25 — Sync Call Widget memory fixes (3.0.1)
+
+### Issue
+- Standalone `combined_call_widget` got long-run memory fixes; launcher still had 3.0.0 copy.
+
+### Methods Tried
+1. **Copied `combined_widget.py`, `ssh_lookup.py`, `scraper.py` into `apps/call_widget/`**  
+   - Result: source matches; left launcher `credentials.py` alone (shared bootstrap).
+2. **Bumped `manifest.json` call_widget version to `3.0.1`**  
+   - Result: ready for `app/call_widget/v3.0.1` release tag / coworker update check.
+
+### Notes
+- Coworkers only get the binary update after tag push + CI release build.
+
 ## 2026-07-24 — MF Deliveries silent auto-connect
 
 ### Issue

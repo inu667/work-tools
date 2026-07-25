@@ -5,7 +5,7 @@
   "apps": {
     "call_widget": {
       "name": "Call Widget",
-      "version": "3.0.0",
+      "version": "3.0.1",
       "asset": "CallWidget-x86_64.AppImage",
       "entry": "main.py"
     },

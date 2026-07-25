@@ -75,14 +75,23 @@ CIRCUIT_OFFICES = [
 
 def test_imap_login(username: str, password: str) -> bool:
     """Test IMAP login using Python's imaplib"""
+    imap = None
     try:
         imap = imaplib.IMAP4_SSL(IMAP_HOST, IMAP_PORT)
         imap.login(f"{username}{IMAP_DOMAIN}", password)
-        imap.logout()
         return True
     except (imaplib.IMAP4.error, OSError, TimeoutError) as e:
         logger.debug(f"IMAP login failed for {username}: {e}")
         return False
+    finally:
+        if imap is not None:
+            try:
+                imap.logout()
+            except Exception:
+                try:
+                    imap.shutdown()
+                except Exception:
+                    pass
 
 
 class CombinedCallWidget:
@@ -215,20 +224,26 @@ class CombinedCallWidget:
         if self._stop or not self._active_rows_snapshot:
             return
         now_ts = time.time()
-        rebuilt: List[str] = []
         phone_map_updates: Dict[int, str] = {}
         try:
+            size = self.active_listbox.size()
             for idx, ((staff_name, extension, phone_number), base_line) in enumerate(self._active_rows_snapshot):
                 call_key = (staff_name, extension, phone_number)
                 started = self._active_call_start_times.get(call_key)
                 elapsed = max(0.0, now_ts - started) if started is not None else 0.0
                 dur = self._format_call_duration(elapsed)
-                rebuilt.append(f"{base_line} [{dur}]")
+                line = f"{base_line} [{dur}]"
+                # Update in place to avoid Tk listbox delete/rebuild memory churn
+                if idx < size:
+                    self.active_listbox.delete(idx)
+                    self.active_listbox.insert(idx, line)
+                else:
+                    self.active_listbox.insert(tk.END, line)
                 phone_map_updates[idx] = phone_number
 
-            self.active_listbox.delete(0, tk.END)
-            for line in rebuilt:
-                self.active_listbox.insert(tk.END, line)
+            while self.active_listbox.size() > len(self._active_rows_snapshot):
+                self.active_listbox.delete(tk.END)
+
             self._active_calls_map = phone_map_updates
         except tk.TclError:
             pass
@@ -671,11 +686,17 @@ Cache file: extension_map_cache.json"""
                 
                 # Update SSH lookup cache (clear entries for ended calls)
                 if not self._stop:
-                    self.ssh_lookup.update_active_calls(current_phones)
-                    # Also clear password cache for ended calls
-                    ended_phones = set(self._password_status_cache.keys()) - current_phones
+                    live_phones = current_phones | set(self._incoming_calls.keys())
+                    self.ssh_lookup.update_active_calls(live_phones)
+                    # Clear password + logname caches for phones no longer live
+                    ended_phones = (
+                        (set(self._password_status_cache.keys()) | set(self._customer_lognames.keys()))
+                        - live_phones
+                    )
                     for phone in ended_phones:
                         self._password_status_cache.pop(phone, None)
+                        self._customer_lognames.pop(phone, None)
+                        self._password_check_in_progress.discard(phone)
                 
                 # Build display lines with customer lookup and password validation
                 display_lines = []
@@ -822,6 +843,7 @@ Cache file: extension_map_cache.json"""
                     time.sleep(1)
                     continue
                 
+                ssh_client = None
                 try:
                     logger.debug(f"Connecting to {SSH_HOSTNAME} as {self.ssh_username}...")
                     
@@ -850,8 +872,6 @@ Cache file: extension_map_cache.json"""
                         line = line.strip()
                         if line:
                             self._process_incoming_call(line)
-                    
-                    ssh_client.close()
                     
                 except paramiko.AuthenticationException as e:
                     consecutive_failures += 1
@@ -882,6 +902,12 @@ Cache file: extension_map_cache.json"""
                         consecutive_failures = 0
                     else:
                         time.sleep(5)  # Short delay for other errors
+                finally:
+                    if ssh_client is not None:
+                        try:
+                            ssh_client.close()
+                        except Exception:
+                            pass
             
             self._incoming_call_monitor_running = False
             logger.info("Incoming call monitor stopped")
@@ -912,11 +938,13 @@ Cache file: extension_map_cache.json"""
                 logger.warning(f"SSH lookup error: {e}")
         
         # Store incoming call info
+        received_at = time.time()
         call_data = {
             'time': call_time,
             'name': caller_name,
             'phone': formatted_number,
-            'customer_info': customer_info
+            'customer_info': customer_info,
+            'received_at': received_at,
         }
         
         self._incoming_calls[formatted_number] = call_data
@@ -924,14 +952,23 @@ Cache file: extension_map_cache.json"""
         # Update display
         self.root.after(0, self._update_incoming_calls_display)
         
-        # Clean up old calls after retention period
-        def _cleanup():
-            time.sleep(INCOMING_CALL_RETENTION)
-            if formatted_number in self._incoming_calls:
-                del self._incoming_calls[formatted_number]
-                self.root.after(0, self._update_incoming_calls_display)
-        
-        threading.Thread(target=_cleanup, daemon=True).start()
+        # Schedule prune via Tk timer (avoids a sleep-thread per call)
+        self.root.after(INCOMING_CALL_RETENTION * 1000, self._prune_incoming_calls)
+
+    def _prune_incoming_calls(self) -> None:
+        """Drop incoming calls past the retention window."""
+        if self._stop:
+            return
+        now = time.time()
+        expired = [
+            phone for phone, data in self._incoming_calls.items()
+            if now - data.get('received_at', 0) >= INCOMING_CALL_RETENTION
+        ]
+        if not expired:
+            return
+        for phone in expired:
+            self._incoming_calls.pop(phone, None)
+        self._update_incoming_calls_display()
 
     def _update_incoming_calls_display(self):
         """Update the incoming calls listbox."""
@@ -987,6 +1024,7 @@ Cache file: extension_map_cache.json"""
         import paramiko
         
         def _run_in_background():
+            ssh_client = None
             try:
                 logger.info(f"Running x-mod-user -u {logname} for {phone_number}")
                 
@@ -1004,16 +1042,20 @@ Cache file: extension_map_cache.json"""
                 
                 # Run x-mod-user command
                 command = f"x-mod-user -u {logname}"
-                stdin, stdout, stderr = ssh_client.exec_command(command, get_pty=True, timeout=XMODUSER_TIMEOUT)
+                ssh_client.exec_command(command, get_pty=True, timeout=XMODUSER_TIMEOUT)
                 
                 # x-mod-user is interactive, but we just launch it
                 # We don't wait for it to complete since it opens an interactive session
                 logger.info(f"Successfully launched x-mod-user for {logname}")
                 
-                ssh_client.close()
-                
             except (paramiko.AuthenticationException, paramiko.SSHException, TimeoutError, OSError) as e:
                 logger.error(f"Error running x-mod-user for {logname}: {e}")
+            finally:
+                if ssh_client is not None:
+                    try:
+                        ssh_client.close()
+                    except Exception:
+                        pass
         
         # Run in background thread
         threading.Thread(target=_run_in_background, daemon=True).start()
@@ -1204,11 +1246,19 @@ Cache file: extension_map_cache.json"""
             self._stop = True
             self._cancel_active_call_timer()
             self.ssh_lookup.close()
+            self.scraper.close()
+            self._password_status_cache.clear()
+            self._customer_lognames.clear()
+            self._password_check_in_progress.clear()
+            self._incoming_calls.clear()
+            self._active_call_start_times.clear()
+            self._active_rows_snapshot.clear()
             # Close all CLOOK windows
             for window in list(self._clook_windows.values()):
                 try:
                     if window.winfo_exists():
                         window.destroy()
-                except:
+                except Exception:
                     pass
+            self._clook_windows.clear()
 
