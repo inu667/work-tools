@@ -2,6 +2,23 @@
 
 Consult this file before attempting fixes to avoid repeating failed approaches.
 
+## 2026-12-15 — Call Widget still growing until crash
+
+### Issue
+- Memory climbs over the day even after 3.0.1 cache pruning; widget eventually dies and must be reopened.
+
+### Methods Tried
+1. **Replace Listbox delete/insert (every 1s timer + 3s refresh) with reusable Label rows**  
+   - Result: Tk listbox item churn is a known leak on Linux Tcl; Labels only `config(text=)`.
+2. **One repeating incoming prune timer instead of `after` per ring; cap incoming dict at 20**  
+   - Result: avoids timer callback pile-up.
+3. **Close xmastercallwait stdin/stdout/stderr; decompose BeautifulSoup in extension-map parse**  
+   - Result: leftover parse trees / SSH channels from those paths.
+
+### Notes
+- Standalone `combined_call_widget` kept in sync with launcher `apps/call_widget`.
+- Version `3.0.2`. If RSS still climbs after a full quiet shift, next suspect is Tk itself (overnight restart).
+
 ## 2026-07-25 — Sync Call Widget memory fixes (3.0.1)
 
 ### Issue

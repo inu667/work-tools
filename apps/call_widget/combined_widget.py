@@ -94,6 +94,55 @@ def test_imap_login(username: str, password: str) -> bool:
                     pass
 
 
+class _LinePanel:
+    """Reusable labels instead of a Listbox — Tk listbox insert/delete leaks memory."""
+
+    def __init__(self, parent, on_double=None, font=("Arial", 8)):
+        self.frame = tk.Frame(parent)
+        self._on_double = on_double
+        self._font = font
+        self._labels: List[tk.Label] = []
+        self.phones: List[Optional[str]] = []
+
+    def pack(self, **kwargs) -> None:
+        self.frame.pack(**kwargs)
+
+    def set_lines(self, lines: List[str], phones: Optional[List[Optional[str]]] = None) -> None:
+        if phones is None:
+            phones = [None] * len(lines)
+        while len(self._labels) < len(lines):
+            lbl = tk.Label(self.frame, font=self._font, anchor="w", justify="left")
+            lbl.bind("<Double-Button-1>", self._click)
+            self._labels.append(lbl)
+        for i, line in enumerate(lines):
+            self._labels[i].config(text=line)
+            try:
+                mapped = self._labels[i].winfo_ismapped()
+            except tk.TclError:
+                mapped = False
+            if not mapped:
+                self._labels[i].pack(fill=tk.X)
+        for i in range(len(lines), len(self._labels)):
+            try:
+                if self._labels[i].winfo_ismapped():
+                    self._labels[i].pack_forget()
+            except tk.TclError:
+                pass
+        self.phones = list(phones)
+        while len(self.phones) < len(lines):
+            self.phones.append(None)
+
+    def _click(self, event) -> None:
+        if not self._on_double:
+            return
+        try:
+            idx = self._labels.index(event.widget)
+        except ValueError:
+            return
+        phone = self.phones[idx] if idx < len(self.phones) else None
+        self._on_double(phone, event.widget.cget("text"))
+
+
 class CombinedCallWidget:
     def __init__(self):
         self.root = tk.Tk()
@@ -115,16 +164,16 @@ class CombinedCallWidget:
         # Active calls section
         active_label = tk.Label(main_frame, text="Active Calls:", font=("Arial", 9, "bold"))
         active_label.pack(anchor="w")
-        
-        self.active_listbox = tk.Listbox(main_frame, height=3, font=("Arial", 8))
-        self.active_listbox.pack(fill=tk.BOTH, expand=True, pady=(0, 5))
+
+        self.active_panel = _LinePanel(main_frame, on_double=self._on_active_line_double_click)
+        self.active_panel.pack(fill=tk.BOTH, expand=True, pady=(0, 5))
 
         # Incoming calls section
         incoming_label = tk.Label(main_frame, text="Incoming Calls:", font=("Arial", 9, "bold"))
         incoming_label.pack(anchor="w")
-        
-        self.incoming_listbox = tk.Listbox(main_frame, height=2, font=("Arial", 8))
-        self.incoming_listbox.pack(fill=tk.BOTH, expand=True)
+
+        self.incoming_panel = _LinePanel(main_frame, on_double=self._on_incoming_line_double_click)
+        self.incoming_panel.pack(fill=tk.BOTH, expand=True)
 
         # Right-click menu
         self.menu = tk.Menu(self.root, tearoff=0)
@@ -159,16 +208,13 @@ class CombinedCallWidget:
         # Incoming call tracking
         self._incoming_calls: Dict[str, Dict] = {}  # phone_number -> {time, name, customer_info}
         self._incoming_call_monitor_running = False
+        self._incoming_prune_after_id: Optional[Any] = None
         self._clook_windows: Dict[str, tk.Toplevel] = {}  # Track CLOOK detail windows
-        
-        # Double-click to open details
-        self.incoming_listbox.bind('<Double-Button-1>', self._on_incoming_call_double_click)
-        self.active_listbox.bind('<Double-Button-1>', self._on_active_call_double_click)
-        
+
         # Password validation cache
         self._password_status_cache: Dict[str, str] = {}  # phone -> ✓/✗/? status
         self._password_check_in_progress: Set[str] = set()  # phone numbers being checked
-        self._active_calls_map: Dict[int, str] = {}  # listbox index -> phone number
+        self._active_calls_map: Dict[int, str] = {}  # row index -> phone number
         self._customer_lognames: Dict[str, str] = {}  # phone -> logname
         self._outage_offices: Dict[str, bool] = {office: False for office in CIRCUIT_OFFICES}  # office -> outage enabled
         
@@ -225,25 +271,18 @@ class CombinedCallWidget:
             return
         now_ts = time.time()
         phone_map_updates: Dict[int, str] = {}
+        lines: List[str] = []
+        phones: List[Optional[str]] = []
         try:
-            size = self.active_listbox.size()
             for idx, ((staff_name, extension, phone_number), base_line) in enumerate(self._active_rows_snapshot):
                 call_key = (staff_name, extension, phone_number)
                 started = self._active_call_start_times.get(call_key)
                 elapsed = max(0.0, now_ts - started) if started is not None else 0.0
                 dur = self._format_call_duration(elapsed)
-                line = f"{base_line} [{dur}]"
-                # Update in place to avoid Tk listbox delete/rebuild memory churn
-                if idx < size:
-                    self.active_listbox.delete(idx)
-                    self.active_listbox.insert(idx, line)
-                else:
-                    self.active_listbox.insert(tk.END, line)
+                lines.append(f"{base_line} [{dur}]")
+                phones.append(phone_number)
                 phone_map_updates[idx] = phone_number
-
-            while self.active_listbox.size() > len(self._active_rows_snapshot):
-                self.active_listbox.delete(tk.END)
-
+            self.active_panel.set_lines(lines, phones)
             self._active_calls_map = phone_map_updates
         except tk.TclError:
             pass
@@ -552,11 +591,11 @@ Cache file: extension_map_cache.json"""
             self.ssh_password = None
             self.ssh_lookup.set_credentials("", "")
             self._cancel_active_call_timer()
+            self._cancel_incoming_prune()
             self._active_rows_snapshot.clear()
             self._active_call_start_times.clear()
-            self.active_listbox.delete(0, tk.END)
-            self.active_listbox.insert(tk.END, "Signed out — right-click > Settings to sign in")
-            self.incoming_listbox.delete(0, tk.END)
+            self.active_panel.set_lines(["Signed out — right-click > Settings to sign in"])
+            self.incoming_panel.set_lines([])
             self._ensure_credentials_then_start()
 
     def _ensure_credentials_then_start(self):
@@ -664,8 +703,7 @@ Cache file: extension_map_cache.json"""
                         if not self._stop:
                             self._cancel_active_call_timer()
                             self._active_rows_snapshot.clear()
-                            self.active_listbox.delete(0, tk.END)
-                            self.active_listbox.insert(tk.END, f"Error: {err}")
+                            self.active_panel.set_lines([f"Error: {err}"])
                             self._refresh_running = False
                             self._schedule_refresh(REFRESH_SECONDS * 1000)
                     self.root.after(0, _update)
@@ -798,17 +836,16 @@ Cache file: extension_map_cache.json"""
                 
                 def _update():
                     if not self._stop:
-                        self.active_listbox.delete(0, tk.END)
                         if display_lines:
-                            for line in display_lines:
-                                self.active_listbox.insert(tk.END, line)
+                            phones = [phone_map.get(i) for i in range(len(display_lines))]
+                            self.active_panel.set_lines(display_lines, phones)
                             self._active_calls_map = phone_map
                             self._active_rows_snapshot = active_row_snapshots
                             self._schedule_active_call_timer_tick()
                         else:
                             self._cancel_active_call_timer()
                             self._active_rows_snapshot.clear()
-                            self.active_listbox.insert(tk.END, "— none —")
+                            self.active_panel.set_lines(["— none —"])
                             self._active_calls_map = {}
                     self._refresh_running = False
                     if not self._stop:
@@ -861,18 +898,24 @@ Cache file: extension_map_cache.json"""
                     
                     logger.info("Connected successfully, monitoring incoming calls...")
                     consecutive_failures = 0  # Reset on successful connection
-                    
-                    # Run xmastercallwait command
+
+                    stdin = stdout = stderr = None
                     stdin, stdout, stderr = ssh_client.exec_command("xmastercallwait")
-                    
-                    for line in stdout:
-                        if self._stop:
-                            break
-                        
-                        line = line.strip()
-                        if line:
-                            self._process_incoming_call(line)
-                    
+                    try:
+                        for line in stdout:
+                            if self._stop:
+                                break
+                            line = line.strip()
+                            if line:
+                                self._process_incoming_call(line)
+                    finally:
+                        for stream in (stdin, stdout, stderr):
+                            if stream is not None:
+                                try:
+                                    stream.close()
+                                except Exception:
+                                    pass
+
                 except paramiko.AuthenticationException as e:
                     consecutive_failures += 1
                     logger.warning(f"SSH authentication failed - check SSH credentials (attempt {consecutive_failures})")
@@ -948,15 +991,34 @@ Cache file: extension_map_cache.json"""
         }
         
         self._incoming_calls[formatted_number] = call_data
-        
-        # Update display
+        if len(self._incoming_calls) > 20:
+            oldest = sorted(
+                self._incoming_calls.items(),
+                key=lambda item: item[1].get("received_at", 0),
+            )[:-20]
+            for phone, _ in oldest:
+                self._incoming_calls.pop(phone, None)
+
         self.root.after(0, self._update_incoming_calls_display)
-        
-        # Schedule prune via Tk timer (avoids a sleep-thread per call)
-        self.root.after(INCOMING_CALL_RETENTION * 1000, self._prune_incoming_calls)
+        self._ensure_incoming_prune()
+
+    def _cancel_incoming_prune(self) -> None:
+        if self._incoming_prune_after_id is not None:
+            try:
+                self.root.after_cancel(self._incoming_prune_after_id)
+            except (ValueError, tk.TclError):
+                pass
+            self._incoming_prune_after_id = None
+
+    def _ensure_incoming_prune(self) -> None:
+        if self._incoming_prune_after_id is not None or self._stop:
+            return
+        delay_ms = max(1000, INCOMING_CALL_RETENTION * 500)
+        self._incoming_prune_after_id = self.root.after(delay_ms, self._prune_incoming_calls)
 
     def _prune_incoming_calls(self) -> None:
         """Drop incoming calls past the retention window."""
+        self._incoming_prune_after_id = None
         if self._stop:
             return
         now = time.time()
@@ -964,59 +1026,46 @@ Cache file: extension_map_cache.json"""
             phone for phone, data in self._incoming_calls.items()
             if now - data.get('received_at', 0) >= INCOMING_CALL_RETENTION
         ]
-        if not expired:
-            return
-        for phone in expired:
-            self._incoming_calls.pop(phone, None)
-        self._update_incoming_calls_display()
+        if expired:
+            for phone in expired:
+                self._incoming_calls.pop(phone, None)
+            self._update_incoming_calls_display()
+        if self._incoming_calls:
+            self._ensure_incoming_prune()
 
     def _update_incoming_calls_display(self):
-        """Update the incoming calls listbox."""
-        self.incoming_listbox.delete(0, tk.END)
-        
+        """Update the incoming calls list."""
         if not self._incoming_calls:
-            self.incoming_listbox.insert(tk.END, "— none —")
+            self.incoming_panel.set_lines(["— none —"])
             return
-        
+
+        lines: List[str] = []
+        phones: List[Optional[str]] = []
         for phone, call_data in self._incoming_calls.items():
             customer_info = call_data.get('customer_info')
             if customer_info:
-                # customer_info is now (customer_name, uid, logname, circuit_office)
                 customer_name, uid, logname, circuit_office = customer_info
                 line = f"{phone} → {customer_name} (UID: {uid})"
             else:
                 caller_name = call_data.get('name', '')
-                if caller_name:
-                    line = f"{phone} → {caller_name}"
-                else:
-                    line = phone
-            
-            self.incoming_listbox.insert(tk.END, line)
+                line = f"{phone} → {caller_name}" if caller_name else phone
+            lines.append(line)
+            phones.append(phone)
+        self.incoming_panel.set_lines(lines, phones)
 
-    def _on_incoming_call_double_click(self, event):
+    def _on_incoming_line_double_click(self, phone_number: Optional[str], line_text: str):
         """Handle double-click on incoming call to show CLOOK details."""
-        selection = self.incoming_listbox.curselection()
-        if not selection:
-            return
-        
-        # Get the phone number from the selected line
-        line_text = self.incoming_listbox.get(selection[0])
         if line_text == "— none —":
             return
-        
-        # Extract phone number from line using utils
-        phone_number = extract_phone_from_text(line_text)
+        if not phone_number:
+            phone_number = extract_phone_from_text(line_text)
         if not phone_number:
             return
-        
-        # Check if window already exists
         if phone_number in self._clook_windows:
             window = self._clook_windows[phone_number]
             if window.winfo_exists():
                 window.lift()
                 return
-        
-        # Run CLOOK and show details
         self._show_clook_details(phone_number)
     
     def _run_xmod_user(self, logname: str, phone_number: str) -> None:
@@ -1106,34 +1155,19 @@ Cache file: extension_map_cache.json"""
             logger.warning(f"Password check error for {phone_number}: {e}")
             return ''
     
-    def _on_active_call_double_click(self, event):
+    def _on_active_line_double_click(self, phone_number: Optional[str], line_text: str):
         """Handle double-click on active call to show CLOOK details."""
-        selection = self.active_listbox.curselection()
-        if not selection:
-            return
-        
-        idx = selection[0]
-        line_text = self.active_listbox.get(idx)
-        
         if line_text == "— none —" or "Error:" in line_text:
             return
-        
-        # Get phone number from the map
-        phone_number = self._active_calls_map.get(idx)
         if not phone_number:
-            # Fallback: try to extract from line text using utils
             phone_number = extract_phone_from_text(line_text)
-            if not phone_number:
-                return
-        
-        # Check if window already exists
+        if not phone_number:
+            return
         if phone_number in self._clook_windows:
             window = self._clook_windows[phone_number]
             if window.winfo_exists():
                 window.lift()
                 return
-        
-        # Run CLOOK and show details
         self._show_clook_details(phone_number)
 
     def _show_clook_details(self, phone_number: str):
@@ -1245,6 +1279,7 @@ Cache file: extension_map_cache.json"""
         finally:
             self._stop = True
             self._cancel_active_call_timer()
+            self._cancel_incoming_prune()
             self.ssh_lookup.close()
             self.scraper.close()
             self._password_status_cache.clear()

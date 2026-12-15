@@ -171,7 +171,23 @@ class AsteriskScraper:
         """Parse MyPlate page to extract extension -> staff name mapping."""
         soup = BeautifulSoup(html, "lxml")
         new_map = {}
-        
+        try:
+            self._parse_extension_map_from_soup(soup, new_map)
+        finally:
+            soup.decompose()
+
+        if new_map:
+            self._extension_map = new_map
+            logger.info(f"Loaded {len(new_map)} extension mappings from MyPlate")
+            items = list(new_map.items())[:5]
+            for ext, name in items:
+                logger.debug(f"  {ext} -> {name}")
+            if len(new_map) > 5:
+                logger.debug(f"  ... and {len(new_map) - 5} more")
+        else:
+            logger.warning("No extension mappings found in page content")
+
+    def _parse_extension_map_from_soup(self, soup: BeautifulSoup, new_map: dict) -> None:
         # Look for tables with extension and name columns
         for table in soup.find_all("table"):
             for row in table.find_all("tr"):
@@ -203,19 +219,7 @@ class AsteriskScraper:
                                 softphone_ext = f"5{extension}"
                                 if softphone_ext not in new_map:
                                     new_map[softphone_ext] = name
-        
-        if new_map:
-            self._extension_map = new_map
-            logger.info(f"Loaded {len(new_map)} extension mappings from MyPlate")
-            # Debug: show first few mappings
-            items = list(new_map.items())[:5]
-            for ext, name in items:
-                logger.debug(f"  {ext} -> {name}")
-            if len(new_map) > 5:
-                logger.debug(f"  ... and {len(new_map) - 5} more")
-        else:
-            logger.warning("No extension mappings found in page content")
-    
+
     def fetch_staff_on_calls(self, username: str, password: str) -> Tuple[List[Tuple[str, str, str]], Optional[str]]:
         """
         Fetch staff on calls from status page.
