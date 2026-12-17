@@ -377,6 +377,14 @@ def build_gui():
             f"Failed: {fail_count}",
         )
 
+        account_user_var.set("")
+        list_type_var.set("whitelist")
+        action_var.set("add")
+        scope_var.set("user")
+        test_mode_var.set(False)
+        emails_text.configure(state="normal")
+        emails_text.delete("1.0", "end")
+
     button_frame = tk.Frame(root)
     button_frame.pack(fill="x", padx=10, pady=10)
 

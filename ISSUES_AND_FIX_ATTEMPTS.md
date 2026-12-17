@@ -2,6 +2,18 @@
 
 Consult this file before attempting fixes to avoid repeating failed approaches.
 
+## 2026-12-17 — White/Blacklist reset form after batch
+
+### Issue
+- After a run, leftover target user / emails / options make the next batch easy to mess up.
+
+### Methods Tried
+1. **Clear target + emails and restore defaults after the Done dialog**  
+   - Result: whitelist, Add, This user, test mode off. SSH fields and log kept.
+
+### Notes
+- Version `1.0.1`. Cancelled confirm (e.g. Clear list) does not reset.
+
 ## 2026-12-15 — Call Widget still growing until crash
 
 ### Issue
